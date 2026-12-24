@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useStore } from '../store'
 import {
   appUrl,
+  checkConnection,
   clearPasswordRecovery,
   isPasswordRecovery,
   isSyncConfigured,
@@ -14,6 +15,7 @@ import {
   supabaseConfig,
   updatePassword,
   validateProjectUrl,
+  type ConnectionCheck,
 } from '../lib/supabase'
 import type { DiagnosticLine } from '../lib/sync'
 import { formatDate } from '../lib/utils'
@@ -47,6 +49,8 @@ export default function SyncPanel() {
   const [resetSent, setResetSent] = useState(false)
   /** تغيير كلمة المرور من جهاز مسجّل دخول بالفعل */
   const [changeOpen, setChangeOpen] = useState(false)
+  const [probe, setProbe] = useState<ConnectionCheck | null>(null)
+  const [probing, setProbing] = useState(false)
 
   const configured = isSyncConfigured(settings)
   const effectiveUrl = supabaseConfig(settings).url
@@ -122,6 +126,19 @@ export default function SyncPanel() {
       setError((err as Error).message)
     } finally {
       setBusy(false)
+    }
+  }
+
+  /** فحص الوصول إلى المشروع — يعمل قبل تسجيل الدخول */
+  const runProbe = async () => {
+    setProbing(true)
+    setProbe(null)
+    try {
+      setProbe(await checkConnection(settings))
+    } catch (err) {
+      setProbe({ ok: false, message: (err as Error).message })
+    } finally {
+      setProbing(false)
     }
   }
 
@@ -361,6 +378,47 @@ export default function SyncPanel() {
             {busy && <Spinner />}
             {mode === 'signin' ? 'دخول ومزامنة' : 'إنشاء الحساب'}
           </button>
+
+          <div className="flex items-center justify-center">
+            <button
+              type="button"
+              onClick={runProbe}
+              disabled={probing}
+              className="btn-outline btn-sm"
+            >
+              {probing ? <Spinner /> : null} فحص الاتصال
+            </button>
+          </div>
+
+          {probe && (
+            <div
+              className={
+                probe.ok
+                  ? 'rounded-xl bg-emerald-50 px-3.5 py-3 text-[11px] font-bold leading-6 text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-200'
+                  : 'rounded-xl bg-amber-50 px-3.5 py-3 text-[11px] font-bold leading-6 text-amber-900 dark:bg-amber-500/10 dark:text-amber-100'
+              }
+            >
+              <p className="flex items-start gap-1.5">
+                {probe.ok ? (
+                  <IconCheck width={13} height={13} />
+                ) : (
+                  <IconAlert width={13} height={13} />
+                )}
+                <span dir="auto">{probe.message}</span>
+              </p>
+              {probe.hint && <p className="mt-1 font-semibold opacity-90">{probe.hint}</p>}
+              {!probe.ok && (
+                <a
+                  href="https://supabase.com/dashboard"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-1.5 inline-block font-extrabold underline"
+                >
+                  افتح لوحة تحكم Supabase
+                </a>
+              )}
+            </div>
+          )}
 
           {mode === 'signin' && (
             <div className="text-center">

@@ -131,7 +131,9 @@ export function translateAuthError(message: string): string {
   if (m.includes('unable to validate email') || m.includes('invalid email')) return 'صيغة البريد غير صحيحة.'
   if (m.includes('email not confirmed')) return 'لم تُفعّل بريدك بعد — افتح رسالة التأكيد في بريدك أولاً.'
   if (m.includes('rate limit') || m.includes('too many')) return 'محاولات كثيرة — انتظر قليلاً ثم أعد المحاولة.'
-  if (m.includes('failed to fetch')) return 'تعذّر الاتصال بالخادم — تأكد من الرابط ومن اتصالك بالإنترنت.'
+  if (m.includes('failed to fetch') || m.includes('networkerror') || m.includes('load failed')) {
+    return 'تعذّر الوصول إلى مشروع Supabase. الأسباب الشائعة: المشروع متوقف مؤقتاً (Paused) لعدم استخدامه، أو الرابط غير صحيح، أو لا يوجد إنترنت. اضغط «فحص الاتصال» بالأسفل لتحديد السبب.'
+  }
   return message
 }
 
@@ -193,6 +195,65 @@ export function isPasswordRecovery(): boolean {
 
 export function clearPasswordRecovery(): void {
   recoveryPending = false
+}
+
+export interface ConnectionCheck {
+  ok: boolean
+  message: string
+  /** إرشاد عملي لما يفعله المستخدم */
+  hint?: string
+}
+
+/**
+ * فحص الوصول إلى المشروع قبل تسجيل الدخول.
+ * يميّز بين «لا إنترنت» و«مشروع متوقف أو رابط خاطئ» و«مفتاح غير صالح»،
+ * بدل رسالة شبكة عامة لا تدل على شيء.
+ */
+export async function checkConnection(settings: Settings): Promise<ConnectionCheck> {
+  const { url, key } = supabaseConfig(settings)
+  if (!url || !key) {
+    return { ok: false, message: 'لم تُضبط بيانات المشروع.', hint: 'أضف الرابط والمفتاح العام.' }
+  }
+
+  const urlProblem = validateProjectUrl(url)
+  if (urlProblem) return { ok: false, message: urlProblem }
+
+  if (!navigator.onLine) {
+    return {
+      ok: false,
+      message: 'جهازك غير متصل بالإنترنت.',
+      hint: 'تحقق من الشبكة ثم أعد المحاولة.',
+    }
+  }
+
+  let res: Response
+  try {
+    res = await fetch(`${url}/auth/v1/health`, { headers: { apikey: key } })
+  } catch {
+    // الطلب لم يصل أصلاً: مشروع متوقف، أو رابط خاطئ، أو حجب من الشبكة
+    return {
+      ok: false,
+      message: `تعذّر الوصول إلى ${url}`,
+      hint: 'الأرجح أن مشروع Supabase متوقف مؤقتاً (Paused) لعدم استخدامه لفترة. افتح لوحة تحكم Supabase واضغط Restore project، ثم انتظر دقيقة وأعد المحاولة.',
+    }
+  }
+
+  if (res.status === 401 || res.status === 403) {
+    return {
+      ok: false,
+      message: 'المشروع يعمل لكن المفتاح العام مرفوض.',
+      hint: 'انسخ anon public من جديد: Project Settings ← API.',
+    }
+  }
+  if (!res.ok) {
+    return {
+      ok: false,
+      message: `المشروع ردّ برمز ${res.status}.`,
+      hint: 'لو كان المشروع قيد الاستعادة فانتظر دقيقة وأعد المحاولة.',
+    }
+  }
+
+  return { ok: true, message: 'الاتصال بالمشروع سليم — المشكلة في البريد أو كلمة المرور.' }
 }
 
 /** إرسال رابط استعادة كلمة المرور إلى بريد المستخدم */
