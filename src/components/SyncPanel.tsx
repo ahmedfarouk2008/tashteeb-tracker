@@ -2,13 +2,17 @@ import { useState } from 'react'
 import { useStore } from '../store'
 import {
   appUrl,
+  clearPasswordRecovery,
+  isPasswordRecovery,
   isSyncConfigured,
   normalizeProjectUrl,
   resendConfirmation,
   signIn,
   signOut,
+  sendPasswordReset,
   signUp,
   supabaseConfig,
+  updatePassword,
   validateProjectUrl,
 } from '../lib/supabase'
 import type { DiagnosticLine } from '../lib/sync'
@@ -37,6 +41,12 @@ export default function SyncPanel() {
   const [showConfig, setShowConfig] = useState(false)
   const [diagnosing, setDiagnosing] = useState(false)
   const [diagnostics, setDiagnostics] = useState<DiagnosticLine[] | null>(null)
+  /** وضع «اكتب كلمة مرور جديدة» بعد فتح رابط الاستعادة */
+  const [recovery, setRecovery] = useState(() => isPasswordRecovery())
+  const [newPassword, setNewPassword] = useState('')
+  const [resetSent, setResetSent] = useState(false)
+  /** تغيير كلمة المرور من جهاز مسجّل دخول بالفعل */
+  const [changeOpen, setChangeOpen] = useState(false)
 
   const configured = isSyncConfigured(settings)
   const effectiveUrl = supabaseConfig(settings).url
@@ -67,6 +77,47 @@ export default function SyncPanel() {
         notify('تم تسجيل الدخول — جارٍ المزامنة')
       }
       setPassword('')
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** إرسال رابط استعادة إلى البريد المكتوب في الحقل */
+  const forgotPassword = async () => {
+    setError('')
+    if (!email.trim()) {
+      setError('اكتب بريدك في الحقل أعلاه أولاً، ثم اضغط «نسيت كلمة المرور».')
+      return
+    }
+    setBusy(true)
+    try {
+      await sendPasswordReset(settings, email.trim())
+      setResetSent(true)
+      notify('أُرسل رابط استعادة إلى بريدك — افتحه من هذا الجهاز.')
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const saveNewPassword = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setError('')
+    if (newPassword.length < 6) {
+      setError('كلمة المرور قصيرة — استخدم ٦ أحرف على الأقل.')
+      return
+    }
+    setBusy(true)
+    try {
+      await updatePassword(settings, newPassword)
+      setNewPassword('')
+      setRecovery(false)
+      clearPasswordRecovery()
+      await refreshSyncUser()
+      notify('تم ضبط كلمة المرور الجديدة وتسجيل الدخول')
     } catch (err) {
       setError((err as Error).message)
     } finally {
@@ -199,6 +250,39 @@ export default function SyncPanel() {
         </div>
       )}
 
+      {/* --------------- ضبط كلمة مرور جديدة (بعد رابط الاستعادة) --------------- */}
+      {configured && recovery && (
+        <form onSubmit={saveNewPassword} className="mb-4 space-y-3 rounded-2xl border border-brand-300 bg-brand-50 p-4 dark:border-brand-500/40 dark:bg-brand-500/10">
+          <p className="text-xs font-extrabold leading-6 text-brand-900 dark:text-brand-100">
+            اكتب كلمة مرور جديدة لحسابك
+          </p>
+          <input
+            type="password"
+            className="field"
+            dir="ltr"
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            placeholder="٦ أحرف على الأقل"
+            autoComplete="new-password"
+          />
+          <div className="flex gap-2">
+            <button type="submit" className="btn-primary flex-1" disabled={busy}>
+              {busy && <Spinner />} حفظ كلمة المرور
+            </button>
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => {
+                setRecovery(false)
+                clearPasswordRecovery()
+              }}
+            >
+              لاحقاً
+            </button>
+          </div>
+        </form>
+      )}
+
       {/* ------------------ تسجيل الدخول ------------------ */}
       {configured && !syncUser && (
         <form onSubmit={submit} className="space-y-3">
@@ -277,6 +361,24 @@ export default function SyncPanel() {
             {busy && <Spinner />}
             {mode === 'signin' ? 'دخول ومزامنة' : 'إنشاء الحساب'}
           </button>
+
+          {mode === 'signin' && (
+            <div className="text-center">
+              <button
+                type="button"
+                onClick={forgotPassword}
+                disabled={busy}
+                className="text-[11px] font-extrabold text-brand-600 underline dark:text-brand-400"
+              >
+                نسيت كلمة المرور؟
+              </button>
+              {resetSent && (
+                <p className="mt-1.5 text-[11px] font-bold leading-6 text-emerald-600 dark:text-emerald-400">
+                  أُرسل الرابط إلى بريدك. افتحه من هذا الجهاز لتضبط كلمة مرور جديدة.
+                </p>
+              )}
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-2">
             <p className="flex-1 text-[11px] font-semibold leading-6 text-ink-400">
@@ -378,10 +480,76 @@ export default function SyncPanel() {
             <button type="button" className="btn-outline" onClick={() => setShowConfig((v) => !v)}>
               بيانات المشروع
             </button>
+            <button
+              type="button"
+              className="btn-outline"
+              onClick={() => setChangeOpen((v) => !v)}
+            >
+              كلمة المرور
+            </button>
             <button type="button" className="btn-ghost ms-auto" onClick={logout} disabled={busy}>
               تسجيل الخروج
             </button>
           </div>
+
+          {/* تغيير كلمة المرور من جهاز مسجّل دخول — لا يحتاج بريداً ولا كلمة المرور القديمة */}
+          {changeOpen && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault()
+                setError('')
+                if (newPassword.length < 6) {
+                  setError('كلمة المرور قصيرة — استخدم ٦ أحرف على الأقل.')
+                  return
+                }
+                setBusy(true)
+                try {
+                  await updatePassword(settings, newPassword)
+                  setNewPassword('')
+                  setChangeOpen(false)
+                  notify('تم تغيير كلمة المرور — استخدمها لتسجيل الدخول على أجهزتك الأخرى.')
+                } catch (err) {
+                  setError((err as Error).message)
+                } finally {
+                  setBusy(false)
+                }
+              }}
+              className="space-y-2.5 rounded-2xl border border-ink-200 p-3.5 dark:border-ink-700"
+            >
+              <p className="text-[11px] font-bold leading-6 text-ink-600 dark:text-ink-300">
+                اضبط كلمة مرور جديدة من هذا الجهاز، ثم استخدمها لتسجيل الدخول على
+                الأجهزة الأخرى. لا تحتاج كلمة المرور القديمة ولن تخرج من هنا.
+              </p>
+              <input
+                type="password"
+                className="field"
+                dir="ltr"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="كلمة مرور جديدة — ٦ أحرف على الأقل"
+                autoComplete="new-password"
+              />
+              <div className="flex gap-2">
+                <button type="submit" className="btn-primary btn-sm flex-1" disabled={busy}>
+                  {busy && <Spinner />} حفظ
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost btn-sm"
+                  onClick={() => {
+                    setChangeOpen(false)
+                    setNewPassword('')
+                    setError('')
+                  }}
+                >
+                  إلغاء
+                </button>
+              </div>
+              {error && (
+                <p className="text-[11px] font-bold text-rose-600 dark:text-rose-400">{error}</p>
+              )}
+            </form>
+          )}
 
           {diagnostics && (
             <ul className="space-y-1.5 rounded-2xl border border-ink-100 p-3 dark:border-ink-800">

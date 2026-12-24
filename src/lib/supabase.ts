@@ -169,12 +169,48 @@ export async function consumeAuthRedirect(settings: Settings): Promise<User | nu
   if (!hash.includes('access_token') && !hash.includes('error_description')) return null
   if (!isSyncConfigured(settings)) return null
 
+  // نلتقط وضع الاستعادة قبل تنظيف الرابط، فالهاش يُمحى بعد قليل
+  if (hash.includes('type=recovery')) recoveryPending = true
+
   try {
     const { data } = await getSupabase(settings).auth.getSession()
     return data.session?.user ?? null
   } finally {
     window.history.replaceState(null, '', appUrl())
   }
+}
+
+/**
+ * هل فُتح التطبيق من رابط استعادة كلمة المرور؟
+ * يُقرأ قبل تنظيف الرابط، لذا نحتفظ بالنتيجة في متغيّر داخلي.
+ */
+let recoveryPending =
+  typeof window !== 'undefined' && window.location.hash.includes('type=recovery')
+
+export function isPasswordRecovery(): boolean {
+  return recoveryPending || window.location.hash.includes('type=recovery')
+}
+
+export function clearPasswordRecovery(): void {
+  recoveryPending = false
+}
+
+/** إرسال رابط استعادة كلمة المرور إلى بريد المستخدم */
+export async function sendPasswordReset(settings: Settings, email: string): Promise<void> {
+  const { error } = await getSupabase(settings).auth.resetPasswordForEmail(email, {
+    redirectTo: appUrl(),
+  })
+  if (error) throw new SyncError(translateAuthError(error.message))
+}
+
+/**
+ * ضبط كلمة مرور جديدة. تعمل فقط بعد فتح رابط الاستعادة
+ * (أو وأنت مسجّل دخول بالفعل على هذا الجهاز).
+ */
+export async function updatePassword(settings: Settings, password: string): Promise<void> {
+  const { error } = await getSupabase(settings).auth.updateUser({ password })
+  if (error) throw new SyncError(translateAuthError(error.message))
+  recoveryPending = false
 }
 
 export async function signIn(settings: Settings, email: string, password: string): Promise<User> {
